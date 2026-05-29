@@ -1,12 +1,12 @@
 """
 ======================================================================
-AI 产品经理工作台 (AI PM Workbench) — Agent 版
+AI 产品经理工作台 (AI PM Workbench) - Agent 版
 ======================================================================
 
-面试作品 —— 展示 PM 核心能力 × AI Agent 技术。
+面试作品 - 展示 PM 核心能力 x AI Agent 技术。
 
 架构：
-  用户输入 → ReAct Agent Loop → 自主选择工具 → 返回结果
+  用户输入 - ReAct Agent Loop - 自主选择工具 - 返回结果
               ┌──────────────────┐
               │  Agent 工具箱     │
               │  [1] 反馈分析     │
@@ -19,10 +19,11 @@ AI 产品经理工作台 (AI PM Workbench) — Agent 版
               └──────────────────┘
 
 Agent 自己决定：用哪个工具、分几步、什么时候结束。
+流式输出：每步实时展示给用户。
 
 启动：
     python pm_workbench.py
-    → http://localhost:7860
+    - http://localhost:7860
 ======================================================================
 """
 
@@ -45,15 +46,14 @@ client = OpenAI(
     base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
 )
 
-# ╔══════════════════════════════════════════════════════════════╗
-# ║  历史记录管理（持久化到 JSON 文件）                         ║
-# ╚══════════════════════════════════════════════════════════════╝
+# ============================================================
+#  历史记录管理（持久化到 JSON 文件）
+# ============================================================
 
 HISTORY_FILE = Path(__file__).parent / "history.json"
 
 
 def load_history() -> list[dict]:
-    """从文件加载历史记录。"""
     if HISTORY_FILE.exists():
         try:
             data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
@@ -65,7 +65,6 @@ def load_history() -> list[dict]:
 
 
 def save_history_entry(entry: dict):
-    """保存一条新记录到历史文件头部，保留最近 100 条。"""
     history = load_history()
     history.insert(0, entry)
     if len(history) > 100:
@@ -77,7 +76,6 @@ def save_history_entry(entry: dict):
 
 
 def delete_history_entry(entry_id: str):
-    """删除指定 ID 的历史记录。"""
     history = load_history()
     history = [h for h in history if h.get("id") != entry_id]
     HISTORY_FILE.write_text(
@@ -87,12 +85,10 @@ def delete_history_entry(entry_id: str):
 
 
 def clear_all_history():
-    """清空全部历史记录。"""
     HISTORY_FILE.write_text("[]", encoding="utf-8")
 
 
 def format_dropdown_options() -> tuple[list[str], dict[str, str]]:
-    """返回 (选项列表, id映射字典)。"""
     history = load_history()
     options = []
     id_map = {}
@@ -108,12 +104,11 @@ def format_dropdown_options() -> tuple[list[str], dict[str, str]]:
     return options, id_map
 
 
-# ╔══════════════════════════════════════════════════════════════╗
-# ║  Tool 实现（Agent 工具箱 — 7 个工具）                       ║
-# ╚══════════════════════════════════════════════════════════════╝
+# ============================================================
+#  Tool 实现（Agent 工具箱 - 7 个工具）
+# ============================================================
 
 def tool_feedback_analysis(feedback_text: str) -> str:
-    """分析用户反馈，提取痛点、需求、情感倾向。"""
     resp = client.chat.completions.create(
         model="deepseek-chat",
         messages=[{
@@ -139,7 +134,6 @@ def tool_feedback_analysis(feedback_text: str) -> str:
 
 
 def tool_prd_writer(product_idea: str, section: str = "全部") -> str:
-    """撰写 PRD（产品需求文档）的指定章节。"""
     section_guide = {
         "概述": "产品定位（一句话）、目标用户画像、核心价值主张",
         "市场": "行业现状（2-3句）、竞品简析（2-3个竞品及特点）、差异化优势",
@@ -149,7 +143,6 @@ def tool_prd_writer(product_idea: str, section: str = "全部") -> str:
         "指标": "3-5个可量化产品指标、北极星指标建议",
         "风险": "关键假设、潜在风险和缓解方案",
     }
-
     section_desc = section_guide.get(section, "完整 PRD，包含所有章节")
     resp = client.chat.completions.create(
         model="deepseek-chat",
@@ -158,7 +151,7 @@ def tool_prd_writer(product_idea: str, section: str = "全部") -> str:
             "content": f"""你是资深产品经理。请为以下产品想法撰写 PRD 章节。
 
 【产品想法】{product_idea}
-【要撰写的章节】{section} — {section_desc}
+【要撰写的章节】{section} - {section_desc}
 
 要求：语言专业、格式规范、可直接用于团队评审。控制在 300 字以内。""",
         }],
@@ -168,7 +161,6 @@ def tool_prd_writer(product_idea: str, section: str = "全部") -> str:
 
 
 def tool_competitor_scan(product_name: str) -> str:
-    """扫描竞品，生成功能对比维度和发现。"""
     resp = client.chat.completions.create(
         model="deepseek-chat",
         messages=[{
@@ -188,17 +180,16 @@ def tool_competitor_scan(product_name: str) -> str:
 
 
 def tool_swot_analysis(product_name: str) -> str:
-    """对产品做 SWOT 分析。"""
     resp = client.chat.completions.create(
         model="deepseek-chat",
         messages=[{
             "role": "user",
             "content": f"""你是资深产品经理。请对「{product_name}」做 SWOT 分析：
 
-- 优势（Strengths）— 3-4 条
-- 劣势（Weaknesses）— 3-4 条
-- 机会（Opportunities）— 3-4 条
-- 威胁（Threats）— 3-4 条
+- 优势（Strengths）- 3-4 条
+- 劣势（Weaknesses）- 3-4 条
+- 机会（Opportunities）- 3-4 条
+- 威胁（Threats）- 3-4 条
 
 最后给出 2-3 条差异化建议。专业简洁，300 字以内。""",
         }],
@@ -208,7 +199,6 @@ def tool_swot_analysis(product_name: str) -> str:
 
 
 def tool_rice_prioritize(features_text: str) -> str:
-    """用 RICE 框架对需求列表打分排序。"""
     resp = client.chat.completions.create(
         model="deepseek-chat",
         messages=[{
@@ -237,7 +227,6 @@ RICE = (Reach x Impact x Confidence) / Effort
 
 
 def tool_extract_actions(meeting_notes: str) -> str:
-    """从会议纪要中提取决议和待办事项。"""
     resp = client.chat.completions.create(
         model="deepseek-chat",
         messages=[{
@@ -261,7 +250,6 @@ def tool_extract_actions(meeting_notes: str) -> str:
 
 
 def tool_format_report(raw_content: str) -> str:
-    """将零散的中间结果整合格式化为一份美观的 Markdown 报告。"""
     resp = client.chat.completions.create(
         model="deepseek-chat",
         messages=[{
@@ -283,9 +271,9 @@ def tool_format_report(raw_content: str) -> str:
     return f"[Tool: 报告格式化]\n{resp.choices[0].message.content}"
 
 
-# ╔══════════════════════════════════════════════════════════════╗
-# ║  Tool 注册表（Agent 的"菜单"）                              ║
-# ╚══════════════════════════════════════════════════════════════╝
+# ============================================================
+#  Tool 注册表
+# ============================================================
 
 TOOLS = [
     {
@@ -403,45 +391,62 @@ TOOL_MAP = {
 }
 
 
-# ╔══════════════════════════════════════════════════════════════╗
-# ║  ReAct Agent 主循环                                         ║
-# ╚══════════════════════════════════════════════════════════════╝
+# ============================================================
+#  System Prompt
+# ============================================================
 
 SYSTEM_PROMPT = """你是一个 AI 产品经理助手 Agent，拥有 7 个专业工具。
 
 【可用工具】
-1. analyze_feedback — 分析用户反馈（情感、痛点、需求）
-2. write_prd — 撰写 PRD 章节（概述/市场/功能/用户故事/流程/指标/风险/全部）
-3. competitor_scan — 扫描竞品格局和功能对比维度
-4. swot_analysis — SWOT 分析 + 差异化建议
-5. rice_prioritize — RICE 框架需求优先级排序
-6. extract_actions — 从会议纪要提取待办事项
-7. format_report — 把所有分析结果整合成完整报告
+1. analyze_feedback - 分析用户反馈（情感、痛点、需求）
+2. write_prd - 撰写 PRD 章节（概述/市场/功能/用户故事/流程/指标/风险/全部）
+3. competitor_scan - 扫描竞品格局和功能对比维度
+4. swot_analysis - SWOT 分析 + 差异化建议
+5. rice_prioritize - RICE 框架需求优先级排序
+6. extract_actions - 从会议纪要提取待办事项
+7. format_report - 把所有分析结果整合成完整报告
 
 【工作流程】
 1. 理解用户任务，确定需要哪些工具
-2. 按逻辑顺序逐个调用工具（分析→细化→整合）
-3. ★重要★ 在调用完所有需要的工具后，务必调用 format_report 整合成完整报告
+2. 按逻辑顺序逐个调用工具（分析-细化-整合）
+3. 在调用完所有需要的工具后，务必调用 format_report 整合成完整报告
 4. 如果只需要一个工具就能完成，调用后直接输出即可
 
 【准则】
-- 竞品分析任务：先 competitor_scan → 再 swot_analysis → 最后 format_report 整合
+- 竞品分析任务：先 competitor_scan - 再 swot_analysis - 最后 format_report 整合
 - PRD 任务：可调用 write_prd 多次（每次一个章节），最后 format_report 整合
 - 优先级排序任务：直接调用 rice_prioritize
 - 会议纪要任务：直接调用 extract_actions
 - 简单任务：调用一个对应工具即可，不需要 format_report"""
 
 
-def run_agent(task: str, max_steps: int = 8, progress_updates: list | None = None) -> str:
-    """Agent 核心 —— ReAct 循环。"""
+# ============================================================
+#  流式 Agent（生成器，每步实时 yield 给 Gradio）
+# ============================================================
+
+def stream_agent(task: str, tab_name: str):
+    """流式 Agent - 每步实时输出到 UI。"""
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": task},
     ]
 
+    partial = ""
     called_tools = []
+    step_names = {
+        "analyze_feedback": "分析用户反馈",
+        "write_prd": "撰写 PRD",
+        "competitor_scan": "扫描竞品格局",
+        "swot_analysis": "SWOT 分析",
+        "rice_prioritize": "RICE 优先级排序",
+        "extract_actions": "提取行动项",
+        "format_report": "整合最终报告",
+    }
 
-    for step in range(1, max_steps + 1):
+    for step in range(1, 9):
+        partial += f"### Step {step}: 思考中...\n"
+        yield partial, gr.update(), {}
+
         response = client.chat.completions.create(
             model="deepseek-chat",
             messages=messages,
@@ -456,19 +461,17 @@ def run_agent(task: str, max_steps: int = 8, progress_updates: list | None = Non
                 args = json.loads(tc.function.arguments)
                 called_tools.append(name)
 
-                if progress_updates:
-                    step_name = {
-                        "analyze_feedback": "分析用户反馈",
-                        "write_prd": f"撰写 PRD-{args.get('section', '全部')}",
-                        "competitor_scan": "扫描竞品格局",
-                        "swot_analysis": "SWOT 分析",
-                        "rice_prioritize": "RICE 优先级排序",
-                        "extract_actions": "提取行动项",
-                        "format_report": "整合最终报告",
-                    }.get(name, name)
-                    progress_updates.append(f"[工具调用 {len(called_tools)}/{max_steps}] {step_name}")
+                label = step_names.get(name, name)
+                if name == "write_prd":
+                    label = f"撰写 PRD-{args.get('section', '全部')}"
+
+                partial += f"**调用工具: {label}**\n\n"
+                yield partial, gr.update(), {}
 
                 result = TOOL_MAP[name](**args)
+                preview = result[:400] + ("..." if len(result) > 400 else "")
+                partial += f"{preview}\n\n---\n"
+                yield partial, gr.update(), {}
 
                 messages.append({
                     "role": "assistant",
@@ -485,48 +488,33 @@ def run_agent(task: str, max_steps: int = 8, progress_updates: list | None = Non
                 })
         else:
             answer = choice.message.content
-            if progress_updates:
-                progress_updates.append(f"[完成] 共调用 {len(called_tools)} 个工具，耗时 {step} 步")
-            return answer
+            partial += f"\n{answer}"
+            yield partial, gr.update(), {}
 
-    return f"[警告] 达到 {max_steps} 步上限。已调用工具：{', '.join(called_tools)}"
+            entry = {
+                "id": uuid.uuid4().hex[:8],
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "tab": tab_name,
+                "input_preview": task[:80],
+                "input_full": task,
+                "output": answer,
+            }
+            save_history_entry(entry)
 
+            options, id_map = format_dropdown_options()
+            yield partial, gr.update(choices=options, value=options[0] if options else None), id_map
+            return
 
-def agent_wrapper(task: str, tab_name: str, progress=gr.Progress()):
-    """包装 Agent，给 Gradio 提供进度条。返回 (result, dropdown_update, id_map_update)。"""
-    updates = []
-
-    progress(0.1, desc="[Agent] 正在分析任务，决定使用哪些工具...")
-
-    result = run_agent(task, max_steps=8, progress_updates=updates)
-
-    for i, update in enumerate(updates):
-        pct = min(0.95, 0.15 + (i + 1) / max(len(updates), 1) * 0.8)
-        progress(pct, desc=f"[Agent] {update}")
-
-    progress(1.0, desc="[Agent] 任务完成!")
-
-    entry = {
-        "id": uuid.uuid4().hex[:8],
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "tab": tab_name,
-        "input_preview": task[:80],
-        "input_full": task,
-        "output": result,
-        "tool_calls": updates,
-    }
-    save_history_entry(entry)
-
+    partial += "\n\n**[达到步数上限]**"
     options, id_map = format_dropdown_options()
-    return result, gr.update(choices=options, value=options[0] if options else None), id_map
+    yield partial, gr.update(choices=options, value=options[0] if options else None), id_map
 
 
-# ╔══════════════════════════════════════════════════════════════╗
-# ║  历史记录交互函数（供 UI 按钮调用）                        ║
-# ╚══════════════════════════════════════════════════════════════╝
+# ============================================================
+#  历史记录交互函数
+# ============================================================
 
 def view_history(selected: str, id_map: dict):
-    """查看选中的历史记录详情。"""
     if not selected or selected == "（暂无历史记录）":
         return "*请先选择一条记录*", gr.update(), id_map
     entry_id = id_map.get(selected, "")
@@ -539,7 +527,6 @@ def view_history(selected: str, id_map: dict):
 
 
 def delete_history(selected: str, id_map: dict):
-    """删除选中的历史记录。"""
     if not selected or selected == "（暂无历史记录）":
         return "*请先选择一条记录*", gr.update(), {}
     entry_id = id_map.get(selected, "")
@@ -549,15 +536,14 @@ def delete_history(selected: str, id_map: dict):
 
 
 def clear_and_refresh():
-    """清空全部历史，刷新下拉框。"""
     clear_all_history()
     options, id_map = format_dropdown_options()
     return gr.update(choices=options, value=None), id_map
 
 
-# ╔══════════════════════════════════════════════════════════════╗
-# ║  Gradio Web UI                                             ║
-# ╚══════════════════════════════════════════════════════════════╝
+# ============================================================
+#  Gradio Web UI
+# ============================================================
 
 CUSTOM_CSS = """
 :root {
@@ -677,7 +663,7 @@ def build_ui():
     with gr.Blocks(title="AI 产品经理工作台") as app:
         gr.HTML(HEADER)
 
-        # ━━━━━━━━ 折叠式历史记录（点击才展开）━━━━━━━━
+        # 折叠式历史记录（点击才展开）
         with gr.Accordion("历史记录", open=False, elem_classes="history-accordion"):
             with gr.Row():
                 history_dropdown = gr.Dropdown(
@@ -694,9 +680,9 @@ def build_ui():
                 clear_hist_btn = gr.Button("清空全部", size="sm")
             history_detail = gr.Markdown("*选择记录后点击「查看详情」*")
 
-        # ━━━━━━━━ 功能 Tab ━━━━━━━━
+        # 功能 Tab
         with gr.Tabs(elem_classes="tab-nav") as tabs:
-            # ━━━━━ Tab 1: 用户反馈分析 ━━━━━
+            # ---- Tab 1: 用户反馈分析 ----
             with gr.TabItem("1. 用户反馈分析", id="tab1"):
                 gr.Markdown("粘贴用户反馈，自动识别情感倾向、核心痛点、显性及隐性需求，并给出优先级建议。")
                 with gr.Row():
@@ -712,12 +698,12 @@ def build_ui():
                             value="*点击按钮，Agent 将自动选择工具分析...*",
                         )
                 analyze_btn.click(
-                    fn=lambda t: agent_wrapper(t, "用户反馈分析"),
+                    fn=lambda t: stream_agent(t, "用户反馈分析"),
                     inputs=feedback_input,
                     outputs=[feedback_output, history_dropdown, dropdown_id_map],
                 )
 
-            # ━━━━━ Tab 2: PRD 生成 ━━━━━
+            # ---- Tab 2: PRD 生成 ----
             with gr.TabItem("2. PRD 自动生成", id="tab2"):
                 gr.Markdown("输入产品想法，自动生成完整 PRD：涵盖概述、市场分析、功能列表、用户故事、成功指标与风险评估。")
                 idea_input = gr.Textbox(
@@ -728,12 +714,12 @@ def build_ui():
                 prd_btn = gr.Button("生成 PRD", variant="primary", size="lg")
                 prd_output = gr.Markdown("*Agent 将自动拆解任务、分章节撰写、最后整合...*")
                 prd_btn.click(
-                    fn=lambda t: agent_wrapper(t, "PRD生成"),
+                    fn=lambda t: stream_agent(t, "PRD生成"),
                     inputs=idea_input,
                     outputs=[prd_output, history_dropdown, dropdown_id_map],
                 )
 
-            # ━━━━━ Tab 3: 竞品分析 ━━━━━
+            # ---- Tab 3: 竞品分析 ----
             with gr.TabItem("3. 竞品分析", id="tab3"):
                 gr.Markdown("输入产品名称，自动扫描竞品格局、完成 SWOT 分析，输出差异化策略与市场定位建议。")
                 with gr.Row():
@@ -749,14 +735,16 @@ def build_ui():
                     task = f"请对「{product}」进行竞品分析"
                     if competitors:
                         task += f"，已知竞品包括：{competitors}"
-                    return agent_wrapper(task, "竞品分析")
+                    for update in stream_agent(task, "竞品分析"):
+                        yield update
+
                 comp_btn.click(
                     fn=comp_task,
                     inputs=[product_input, competitors_hint],
                     outputs=[comp_output, history_dropdown, dropdown_id_map],
                 )
 
-            # ━━━━━ Tab 4: 需求优先级排序 ━━━━━
+            # ---- Tab 4: 需求优先级排序 ----
             with gr.TabItem("4. 需求优先级 (RICE)", id="tab4"):
                 gr.Markdown("输入需求列表，用 RICE 框架（触达 x 影响 x 把握 / 工作量）自动打分排序，分梯队输出执行建议。")
                 features_input = gr.Textbox(
@@ -768,17 +756,17 @@ def build_ui():
                 rice_output = gr.Markdown("*Agent 将用 RICE 框架打分排序...*")
 
                 def rice_task(features):
-                    return agent_wrapper(
-                        f"请用 RICE 框架对以下需求做优先级排序：\n{features}",
-                        "RICE排序",
-                    )
+                    task = f"请用 RICE 框架对以下需求做优先级排序：\n{features}"
+                    for update in stream_agent(task, "RICE排序"):
+                        yield update
+
                 rice_btn.click(
                     fn=rice_task,
                     inputs=features_input,
                     outputs=[rice_output, history_dropdown, dropdown_id_map],
                 )
 
-            # ━━━━━ Tab 5: 会议纪要转行动项 ━━━━━
+            # ---- Tab 5: 会议纪要转行动项 ----
             with gr.TabItem("5. 会议纪要转行动项", id="tab5"):
                 gr.Markdown("粘贴会议记录，自动提取会议概要、待办事项表、关键决议及后续跟进事项，避免遗漏。")
                 meeting_input = gr.Textbox(
@@ -790,17 +778,17 @@ def build_ui():
                 meeting_output = gr.Markdown("*Agent 将提取待办事项和决议...*")
 
                 def meeting_task(notes):
-                    return agent_wrapper(
-                        f"请从以下会议记录中提取待办事项：\n{notes}",
-                        "会议纪要",
-                    )
+                    task = f"请从以下会议记录中提取待办事项：\n{notes}"
+                    for update in stream_agent(task, "会议纪要"):
+                        yield update
+
                 meeting_btn.click(
                     fn=meeting_task,
                     inputs=meeting_input,
                     outputs=[meeting_output, history_dropdown, dropdown_id_map],
                 )
 
-        # ── 历史记录事件绑定 ──
+        # 历史记录事件绑定
         view_hist_btn.click(
             fn=view_history,
             inputs=[history_dropdown, dropdown_id_map],
@@ -822,15 +810,15 @@ def build_ui():
     return app
 
 
-# ╔══════════════════════════════════════════════════════════════╗
-# ║  启动入口                                                   ║
-# ╚══════════════════════════════════════════════════════════════╝
+# ============================================================
+#  启动入口
+# ============================================================
 
 if __name__ == "__main__":
     app = build_ui()
     print("=" * 60)
     print("  AI 产品经理工作台 (Agent 模式)")
-    print("  7 个 PM 工具 | ReAct Agent 自主调度 | 历史记录已启用")
+    print("  7 个 PM 工具 | ReAct Agent 自主调度 | 流式输出 | 历史记录")
     print("  http://localhost:7860")
     print("=" * 60)
     app.launch(
