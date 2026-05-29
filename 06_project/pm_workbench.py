@@ -425,27 +425,15 @@ SYSTEM_PROMPT = """你是一个 AI 产品经理助手 Agent，拥有 7 个专业
 # ============================================================
 
 def stream_agent(task: str, tab_name: str):
-    """流式 Agent - API 流式输出，文本逐 token 渲染。"""
+    """流式 Agent - 只输出最终结果，工具调用静默执行。"""
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": task},
     ]
 
     partial = ""
-    step_names = {
-        "analyze_feedback": "分析用户反馈",
-        "write_prd": "撰写 PRD",
-        "competitor_scan": "扫描竞品格局",
-        "swot_analysis": "SWOT 分析",
-        "rice_prioritize": "RICE 优先级排序",
-        "extract_actions": "提取行动项",
-        "format_report": "整合最终报告",
-    }
 
     for step in range(1, 9):
-        # ============================================================
-        #  流式调用 DeepSeek API
-        # ============================================================
         stream = client.chat.completions.create(
             model="deepseek-chat",
             messages=messages,
@@ -454,23 +442,18 @@ def stream_agent(task: str, tab_name: str):
             stream=True,
         )
 
-        # 累积流式响应
         has_tool_calls = False
-        content_parts = []       # 文本 chunk
-        tc_by_index: dict[int, dict] = {}  # 按 index 累积 tool_call
+        content_parts = []
+        tc_by_index: dict[int, dict] = {}
 
         for chunk in stream:
             delta = chunk.choices[0].delta
             if not delta:
                 continue
 
-            # --- 文本内容：逐 chunk 输出 ---
             if delta.content:
                 content_parts.append(delta.content)
-                partial += delta.content
-                yield partial, gr.update(), {}
 
-            # --- 工具调用：累积到完整 JSON ---
             if delta.tool_calls:
                 has_tool_calls = True
                 for tc_delta in delta.tool_calls:
@@ -490,10 +473,13 @@ def stream_agent(task: str, tab_name: str):
                             cur["function"]["arguments"] += tc_delta.function.arguments
 
         if not has_tool_calls:
-            # ============================================================
-            #  最终答案 —— 文本已流式输出完毕，保存历史并返回
-            # ============================================================
+            # 最终答案 —— 流式输出（每次输出 5 个字符，模拟打字机效果）
             answer = "".join(content_parts)
+            chunk_size = 5
+            for i in range(0, len(answer), chunk_size):
+                partial += answer[i:i + chunk_size]
+                yield partial, gr.update(), {}
+
             entry = {
                 "id": uuid.uuid4().hex[:8],
                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -508,9 +494,7 @@ def stream_agent(task: str, tab_name: str):
             yield partial, gr.update(choices=options, value=options[0] if options else None), id_map
             return
 
-        # ============================================================
-        #  工具调用 —— 展示执行过程，把结果加入消息
-        # ============================================================
+        # 工具调用：静默执行，只把结果加入对话
         collected = [tc_by_index[i] for i in sorted(tc_by_index.keys())]
         for tc_data in collected:
             name = tc_data["function"]["name"]
@@ -519,18 +503,7 @@ def stream_agent(task: str, tab_name: str):
             except json.JSONDecodeError:
                 continue
 
-            label = step_names.get(name, name)
-            if name == "write_prd":
-                label = f"撰写 PRD-{args.get('section', '全部')}"
-
-            tool_header = f"\n\n**调用工具: {label}**\n\n"
-            partial += tool_header
-            yield partial, gr.update(), {}
-
             result = TOOL_MAP[name](**args)
-            preview = result[:300] + ("..." if len(result) > 300 else "")
-            partial += f"{preview}\n\n---\n"
-            yield partial, gr.update(), {}
 
             messages.append({
                 "role": "assistant",
