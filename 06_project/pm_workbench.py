@@ -96,20 +96,20 @@ def clear_all_history(tab_filter: str = None):
         HISTORY_FILE.write_text("[]", encoding="utf-8")
 
 
-def format_dropdown_options(tab_filter: str = None) -> tuple[list[str], dict[str, str]]:
+def format_dropdown_options(tab_filter: str = None) -> tuple[list[tuple[str, str]], dict]:
+    """返回 (choices, id_map)。choices 是 Gradio 6.x 要求的 (label, value) 元组列表。"""
     history = load_history()
     options = []
-    id_map = {}
     filtered = [h for h in history if tab_filter is None or h.get("tab") == tab_filter]
     for i, h in enumerate(filtered[:30], 1):
         ts = h.get("timestamp", "")[:16]
         preview = h.get("input_preview", "")[:35]
+        entry_id = h.get("id", "")
         label = f"{i}. [{ts}] {preview}"
-        options.append(label)
-        id_map[label] = h.get("id", "")
+        options.append((label, entry_id))
     if not options:
-        options.append("（暂无历史记录）")
-    return options, id_map
+        options.append(("（暂无历史记录）", ""))
+    return options, {}
 
 
 # ============================================================
@@ -498,8 +498,9 @@ def stream_agent(task: str, tab_name: str):
             }
             save_history_entry(entry)
 
-            options, id_map = format_dropdown_options()
-            yield partial, gr.update(choices=options, value=options[0] if options else None), id_map
+            options, _ = format_dropdown_options(tab_name)
+            first_val = options[0][1] if options and options[0][0] != "（暂无历史记录）" else None
+            yield partial, gr.update(choices=options, value=first_val), {}
             return
 
         # 工具调用：静默执行，只把结果加入对话
@@ -532,39 +533,40 @@ def stream_agent(task: str, tab_name: str):
             })
 
     partial += "\n\n**[达到步数上限]**"
-    options, id_map = format_dropdown_options()
-    yield partial, gr.update(choices=options, value=options[0] if options else None), id_map
+    options, _ = format_dropdown_options(tab_name)
+    first_val = options[0][1] if options and options[0][0] != "（暂无历史记录）" else None
+    yield partial, gr.update(choices=options, value=first_val), {}
 
 
 # ============================================================
 #  历史记录交互函数
 # ============================================================
 
-def view_history(selected: str, id_map: dict):
-    if not selected or selected == "（暂无历史记录）":
-        return "*请先选择一条记录*", gr.update(), id_map
-    entry_id = id_map.get(selected, "")
+def view_history(selected: str):
+    if not selected:
+        return "*请先选择一条记录*"
     history = load_history()
     for h in history:
-        if h.get("id") == entry_id:
-            info = f"**{h.get('timestamp', '')} | {h.get('tab', '')}**\n\n---\n\n{h.get('output', '')}"
-            return info, gr.update(), id_map
-    return "*未找到该记录*", gr.update(), id_map
+        if h.get("id") == selected:
+            return f"**{h.get('timestamp', '')} | {h.get('tab', '')}**\n\n---\n\n{h.get('output', '')}"
+    return "*未找到该记录*"
 
 
-def delete_history(selected: str, id_map: dict, tab_filter: str = None):
-    if not selected or selected == "（暂无历史记录）":
-        return "*请先选择一条记录*", gr.update(), {}
-    entry_id = id_map.get(selected, "")
-    delete_history_entry(entry_id)
-    options, new_id_map = format_dropdown_options(tab_filter)
-    return "*已删除*", gr.update(choices=options, value=options[0] if options else None), new_id_map
+def delete_history(selected: str, tab_filter: str = None):
+    if not selected:
+        return "*请先选择一条记录*", gr.update(choices=[], value=None), {}
+    delete_history_entry(selected)
+    options, _ = format_dropdown_options(tab_filter)
+    first_val = options[0][1] if options else None
+    if options and options[0][0] == "（暂无历史记录）":
+        first_val = None
+    return "*已删除*", gr.update(choices=options, value=first_val), {}
 
 
 def clear_and_refresh(tab_filter: str = None):
     clear_all_history(tab_filter)
-    options, id_map = format_dropdown_options(tab_filter)
-    return gr.update(choices=options, value=None), id_map
+    options, _ = format_dropdown_options(tab_filter)
+    return gr.update(choices=options, value=None), {}
 
 
 # ============================================================
@@ -687,7 +689,6 @@ def build_ui():
     with gr.Blocks(title="AI 产品经理工作台") as app:
         gr.HTML(HEADER)
 
-        # ── Tab 定义 ──
         TAB_KEYS = {
             "tab1": "用户反馈分析",
             "tab2": "PRD生成",
@@ -695,41 +696,72 @@ def build_ui():
             "tab4": "RICE排序",
             "tab5": "会议纪要",
         }
+        TAB_LABELS = list(TAB_KEYS.values())
 
-        def make_history_section(tab_key: str):
-            """在 tab 内创建一个折叠式历史面板。"""
-            options, id_map = format_dropdown_options(tab_key)
-            with gr.Accordion("本模块历史", open=False):
-                dropdown = gr.Dropdown(
-                    label="",
-                    choices=options,
-                    value=options[0] if options and options[0] != "（暂无历史记录）" else None,
+        # ═══════════════════════════════════════════════════════════════
+        #  历史记录（页面顶部，Tabs 上方）
+        # ═══════════════════════════════════════════════════════════════
+        with gr.Accordion("历史记录", open=False):
+            with gr.Row():
+                hist_module = gr.Radio(
+                    choices=TAB_LABELS,
+                    value=TAB_LABELS[0],
+                    label="模块",
                     interactive=True,
+                    scale=2,
                 )
-                state = gr.State(id_map)
-                with gr.Row():
-                    view_btn = gr.Button("查看详情", size="sm")
-                    del_btn = gr.Button("删除此条", size="sm", variant="stop")
-                    clear_btn = gr.Button("清空本模块", size="sm")
-                detail = gr.Markdown("*选择记录后点击「查看详情」*")
+                hist_dropdown = gr.Dropdown(
+                    choices=[],
+                    value=None,
+                    label="记录",
+                    interactive=True,
+                    scale=5,
+                )
+            hist_state = gr.State({})
+            with gr.Row():
+                del_hist_btn = gr.Button("删除此条", size="sm", variant="stop")
+                clear_hist_btn = gr.Button("清空本模块", size="sm")
+            hist_detail = gr.Markdown("*选择记录即可查看内容*")
 
-                # 事件
-                view_btn.click(
-                    fn=view_history,
-                    inputs=[dropdown, state],
-                    outputs=[detail, dropdown, state],
-                )
-                del_btn.click(
-                    fn=lambda sel, im: delete_history(sel, im, tab_key),
-                    inputs=[dropdown, state],
-                    outputs=[detail, dropdown, state],
-                )
-                clear_btn.click(
-                    fn=lambda: clear_and_refresh(tab_key),
-                    inputs=[],
-                    outputs=[dropdown, state],
-                )
-            return dropdown, state
+        def on_module_change(module: str):
+            opts, _ = format_dropdown_options(module)
+            return gr.update(choices=opts, value=None), {}
+
+        hist_module.change(
+            fn=on_module_change,
+            inputs=hist_module,
+            outputs=[hist_dropdown, hist_state],
+        )
+
+        def on_dropdown_select(selected: str):
+            return view_history(selected)
+
+        hist_dropdown.change(
+            fn=on_dropdown_select,
+            inputs=hist_dropdown,
+            outputs=hist_detail,
+        )
+
+        def on_delete(selected: str, module: str):
+            return delete_history(selected, module)
+
+        def on_clear(module: str):
+            return clear_and_refresh(module)
+
+        del_hist_btn.click(
+            fn=on_delete,
+            inputs=[hist_dropdown, hist_module],
+            outputs=[hist_detail, hist_dropdown, hist_state],
+        )
+        clear_hist_btn.click(
+            fn=on_clear,
+            inputs=hist_module,
+            outputs=[hist_dropdown, hist_state],
+        )
+
+        # 初始加载第一个模块的历史
+        init_opts, _ = format_dropdown_options(TAB_LABELS[0])
+        hist_dropdown.choices = init_opts
 
         with gr.Tabs(elem_classes="tab-nav") as tabs:
             # ================================================================
@@ -751,14 +783,14 @@ def build_ui():
                         )
 
                 def feedback_task(text):
-                    for a, b, c in stream_agent(text, TAB_KEYS["tab1"]):
-                        yield a, b, c
+                    module = TAB_KEYS["tab1"]
+                    for a, b, c in stream_agent(text, module):
+                        yield a, b, c, module
 
-                fb_dropdown, fb_state = make_history_section(TAB_KEYS["tab1"])
                 analyze_btn.click(
                     fn=feedback_task,
                     inputs=feedback_input,
-                    outputs=[feedback_output, fb_dropdown, fb_state],
+                    outputs=[feedback_output, hist_dropdown, hist_state, hist_module],
                 )
 
             # ================================================================
@@ -775,14 +807,14 @@ def build_ui():
                 prd_output = gr.Markdown("*Agent 将自动拆解任务、分章节撰写、最后整合...*")
 
                 def prd_task(text):
-                    for a, b, c in stream_agent(text, TAB_KEYS["tab2"]):
-                        yield a, b, c
+                    module = TAB_KEYS["tab2"]
+                    for a, b, c in stream_agent(text, module):
+                        yield a, b, c, module
 
-                prd_dropdown, prd_state = make_history_section(TAB_KEYS["tab2"])
                 prd_btn.click(
                     fn=prd_task,
                     inputs=idea_input,
-                    outputs=[prd_output, prd_dropdown, prd_state],
+                    outputs=[prd_output, hist_dropdown, hist_state, hist_module],
                 )
 
             # ================================================================
@@ -803,14 +835,14 @@ def build_ui():
                     task = f"请对「{product}」进行竞品分析"
                     if competitors:
                         task += f"，已知竞品包括：{competitors}"
-                    for a, b, c in stream_agent(task, TAB_KEYS["tab3"]):
-                        yield a, b, c
+                    module = TAB_KEYS["tab3"]
+                    for a, b, c in stream_agent(task, module):
+                        yield a, b, c, module
 
-                comp_dropdown, comp_state = make_history_section(TAB_KEYS["tab3"])
                 comp_btn.click(
                     fn=comp_task,
                     inputs=[product_input, competitors_hint],
-                    outputs=[comp_output, comp_dropdown, comp_state],
+                    outputs=[comp_output, hist_dropdown, hist_state, hist_module],
                 )
 
             # ================================================================
@@ -828,14 +860,14 @@ def build_ui():
 
                 def rice_task(features):
                     task = f"请用 RICE 框架对以下需求做优先级排序：\n{features}"
-                    for a, b, c in stream_agent(task, TAB_KEYS["tab4"]):
-                        yield a, b, c
+                    module = TAB_KEYS["tab4"]
+                    for a, b, c in stream_agent(task, module):
+                        yield a, b, c, module
 
-                rice_dropdown, rice_state = make_history_section(TAB_KEYS["tab4"])
                 rice_btn.click(
                     fn=rice_task,
                     inputs=features_input,
-                    outputs=[rice_output, rice_dropdown, rice_state],
+                    outputs=[rice_output, hist_dropdown, hist_state, hist_module],
                 )
 
             # ================================================================
@@ -853,14 +885,14 @@ def build_ui():
 
                 def meeting_task(notes):
                     task = f"请从以下会议记录中提取待办事项：\n{notes}"
-                    for a, b, c in stream_agent(task, TAB_KEYS["tab5"]):
-                        yield a, b, c
+                    module = TAB_KEYS["tab5"]
+                    for a, b, c in stream_agent(task, module):
+                        yield a, b, c, module
 
-                meet_dropdown, meet_state = make_history_section(TAB_KEYS["tab5"])
                 meeting_btn.click(
                     fn=meeting_task,
                     inputs=meeting_input,
-                    outputs=[meeting_output, meet_dropdown, meet_state],
+                    outputs=[meeting_output, hist_dropdown, hist_state, hist_module],
                 )
 
         gr.HTML(FOOTER)
