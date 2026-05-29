@@ -425,14 +425,13 @@ SYSTEM_PROMPT = """你是一个 AI 产品经理助手 Agent，拥有 7 个专业
 # ============================================================
 
 def stream_agent(task: str, tab_name: str):
-    """流式 Agent - 每步实时输出到 UI。"""
+    """流式 Agent - API 流式输出，文本逐 token 渲染。"""
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": task},
     ]
 
     partial = ""
-    called_tools = []
     step_names = {
         "analyze_feedback": "分析用户反馈",
         "write_prd": "撰写 PRD",
@@ -444,53 +443,57 @@ def stream_agent(task: str, tab_name: str):
     }
 
     for step in range(1, 9):
-        partial += f"### Step {step}: 思考中...\n"
-        yield partial, gr.update(), {}
-
-        response = client.chat.completions.create(
+        # ============================================================
+        #  流式调用 DeepSeek API
+        # ============================================================
+        stream = client.chat.completions.create(
             model="deepseek-chat",
             messages=messages,
             tools=TOOLS,
             temperature=0.0,
+            stream=True,
         )
-        choice = response.choices[0]
 
-        if choice.message.tool_calls:
-            for tc in choice.message.tool_calls:
-                name = tc.function.name
-                args = json.loads(tc.function.arguments)
-                called_tools.append(name)
+        # 累积流式响应
+        has_tool_calls = False
+        content_parts = []       # 文本 chunk
+        tc_by_index: dict[int, dict] = {}  # 按 index 累积 tool_call
 
-                label = step_names.get(name, name)
-                if name == "write_prd":
-                    label = f"撰写 PRD-{args.get('section', '全部')}"
+        for chunk in stream:
+            delta = chunk.choices[0].delta
+            if not delta:
+                continue
 
-                partial += f"**调用工具: {label}**\n\n"
+            # --- 文本内容：逐 chunk 输出 ---
+            if delta.content:
+                content_parts.append(delta.content)
+                partial += delta.content
                 yield partial, gr.update(), {}
 
-                result = TOOL_MAP[name](**args)
-                preview = result[:400] + ("..." if len(result) > 400 else "")
-                partial += f"{preview}\n\n---\n"
-                yield partial, gr.update(), {}
+            # --- 工具调用：累积到完整 JSON ---
+            if delta.tool_calls:
+                has_tool_calls = True
+                for tc_delta in delta.tool_calls:
+                    idx = tc_delta.index
+                    if idx not in tc_by_index:
+                        tc_by_index[idx] = {
+                            "id": "",
+                            "function": {"name": "", "arguments": ""},
+                        }
+                    cur = tc_by_index[idx]
+                    if tc_delta.id:
+                        cur["id"] += tc_delta.id
+                    if tc_delta.function:
+                        if tc_delta.function.name:
+                            cur["function"]["name"] += tc_delta.function.name
+                        if tc_delta.function.arguments:
+                            cur["function"]["arguments"] += tc_delta.function.arguments
 
-                messages.append({
-                    "role": "assistant",
-                    "content": choice.message.content,
-                    "tool_calls": [{
-                        "id": tc.id, "type": "function",
-                        "function": {"name": name, "arguments": tc.function.arguments},
-                    }],
-                })
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": result,
-                })
-        else:
-            answer = choice.message.content
-            partial += f"\n{answer}"
-            yield partial, gr.update(), {}
-
+        if not has_tool_calls:
+            # ============================================================
+            #  最终答案 —— 文本已流式输出完毕，保存历史并返回
+            # ============================================================
+            answer = "".join(content_parts)
             entry = {
                 "id": uuid.uuid4().hex[:8],
                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -504,6 +507,48 @@ def stream_agent(task: str, tab_name: str):
             options, id_map = format_dropdown_options()
             yield partial, gr.update(choices=options, value=options[0] if options else None), id_map
             return
+
+        # ============================================================
+        #  工具调用 —— 展示执行过程，把结果加入消息
+        # ============================================================
+        collected = [tc_by_index[i] for i in sorted(tc_by_index.keys())]
+        for tc_data in collected:
+            name = tc_data["function"]["name"]
+            try:
+                args = json.loads(tc_data["function"]["arguments"])
+            except json.JSONDecodeError:
+                continue
+
+            label = step_names.get(name, name)
+            if name == "write_prd":
+                label = f"撰写 PRD-{args.get('section', '全部')}"
+
+            tool_header = f"\n\n**调用工具: {label}**\n\n"
+            partial += tool_header
+            yield partial, gr.update(), {}
+
+            result = TOOL_MAP[name](**args)
+            preview = result[:300] + ("..." if len(result) > 300 else "")
+            partial += f"{preview}\n\n---\n"
+            yield partial, gr.update(), {}
+
+            messages.append({
+                "role": "assistant",
+                "content": "".join(content_parts) or None,
+                "tool_calls": [{
+                    "id": tc_data["id"],
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": tc_data["function"]["arguments"],
+                    },
+                }],
+            })
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tc_data["id"],
+                "content": result,
+            })
 
     partial += "\n\n**[达到步数上限]**"
     options, id_map = format_dropdown_options()
@@ -697,8 +742,12 @@ def build_ui():
                         feedback_output = gr.Markdown(
                             value="*点击按钮，Agent 将自动选择工具分析...*",
                         )
+                def feedback_task(text):
+                    for a, b, c in stream_agent(text, "用户反馈分析"):
+                        yield a, b, c
+
                 analyze_btn.click(
-                    fn=lambda t: stream_agent(t, "用户反馈分析"),
+                    fn=feedback_task,
                     inputs=feedback_input,
                     outputs=[feedback_output, history_dropdown, dropdown_id_map],
                 )
@@ -713,8 +762,12 @@ def build_ui():
                 )
                 prd_btn = gr.Button("生成 PRD", variant="primary", size="lg")
                 prd_output = gr.Markdown("*Agent 将自动拆解任务、分章节撰写、最后整合...*")
+                def prd_task(text):
+                    for a, b, c in stream_agent(text, "PRD生成"):
+                        yield a, b, c
+
                 prd_btn.click(
-                    fn=lambda t: stream_agent(t, "PRD生成"),
+                    fn=prd_task,
                     inputs=idea_input,
                     outputs=[prd_output, history_dropdown, dropdown_id_map],
                 )
@@ -735,8 +788,8 @@ def build_ui():
                     task = f"请对「{product}」进行竞品分析"
                     if competitors:
                         task += f"，已知竞品包括：{competitors}"
-                    for update in stream_agent(task, "竞品分析"):
-                        yield update
+                    for a, b, c in stream_agent(task, "竞品分析"):
+                        yield a, b, c
 
                 comp_btn.click(
                     fn=comp_task,
@@ -757,8 +810,8 @@ def build_ui():
 
                 def rice_task(features):
                     task = f"请用 RICE 框架对以下需求做优先级排序：\n{features}"
-                    for update in stream_agent(task, "RICE排序"):
-                        yield update
+                    for a, b, c in stream_agent(task, "RICE排序"):
+                        yield a, b, c
 
                 rice_btn.click(
                     fn=rice_task,
@@ -779,8 +832,8 @@ def build_ui():
 
                 def meeting_task(notes):
                     task = f"请从以下会议记录中提取待办事项：\n{notes}"
-                    for update in stream_agent(task, "会议纪要"):
-                        yield update
+                    for a, b, c in stream_agent(task, "会议纪要"):
+                        yield a, b, c
 
                 meeting_btn.click(
                     fn=meeting_task,
