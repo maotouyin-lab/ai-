@@ -549,7 +549,7 @@ def view_history(selected: str):
     for h in history:
         if h.get("id") == selected:
             return f"**{h.get('timestamp', '')} | {h.get('tab', '')}**\n\n---\n\n{h.get('output', '')}"
-    return "*未找到该记录*"
+    return "*记录已不存在*"
 
 
 def delete_history(selected: str, tab_filter: str = None):
@@ -701,7 +701,7 @@ def build_ui():
         # ═══════════════════════════════════════════════════════════════
         #  历史记录（页面顶部，Tabs 上方）
         # ═══════════════════════════════════════════════════════════════
-        with gr.Accordion("历史记录", open=False):
+        with gr.Accordion("历史记录", open=False, elem_classes="history-accordion"):
             with gr.Row():
                 hist_module = gr.Radio(
                     choices=TAB_LABELS,
@@ -719,13 +719,14 @@ def build_ui():
                 )
             hist_state = gr.State({})
             with gr.Row():
-                del_hist_btn = gr.Button("删除此条", size="sm", variant="stop")
-                clear_hist_btn = gr.Button("清空本模块", size="sm")
-            hist_detail = gr.Markdown("*选择记录即可查看内容*")
+                view_btn = gr.Button("查看", size="sm")
+                del_btn = gr.Button("删除", size="sm", variant="stop")
+                clear_btn = gr.Button("清空本模块", size="sm")
+            hist_detail = gr.Markdown("*选择模块和记录后点击「查看」*")
 
         def on_module_change(module: str):
             opts, _ = format_dropdown_options(module)
-            return gr.update(choices=opts, value=None), {}
+            return gr.update(choices=opts, value=opts[0][1] if opts and opts[0][0] != "（暂无历史记录）" else None), {}
 
         hist_module.change(
             fn=on_module_change,
@@ -733,14 +734,8 @@ def build_ui():
             outputs=[hist_dropdown, hist_state],
         )
 
-        def on_dropdown_select(selected: str):
+        def on_view(selected: str):
             return view_history(selected)
-
-        hist_dropdown.change(
-            fn=on_dropdown_select,
-            inputs=hist_dropdown,
-            outputs=hist_detail,
-        )
 
         def on_delete(selected: str, module: str):
             return delete_history(selected, module)
@@ -748,12 +743,17 @@ def build_ui():
         def on_clear(module: str):
             return clear_and_refresh(module)
 
-        del_hist_btn.click(
+        view_btn.click(
+            fn=on_view,
+            inputs=[hist_dropdown],
+            outputs=[hist_detail],
+        )
+        del_btn.click(
             fn=on_delete,
             inputs=[hist_dropdown, hist_module],
             outputs=[hist_detail, hist_dropdown, hist_state],
         )
-        clear_hist_btn.click(
+        clear_btn.click(
             fn=on_clear,
             inputs=hist_module,
             outputs=[hist_dropdown, hist_state],
