@@ -1,0 +1,21 @@
+# Python 虚拟环境
+.venv/
+
+# 敏感配置（API Key）
+.env
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 运行时生成的数据
+history.json
+
+# IDE
+.vscode/
+.idea/
+
+# 系统文件
+.DS_Store
+Thumbs.db
