@@ -46,6 +46,133 @@ client = OpenAI(
     base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
 )
 
+import re
+from docx import Document
+from docx.shared import Pt, Inches, Cm, RGBColor
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml.ns import qn
+import tempfile
+
+
+def _clean_md(text: str) -> str:
+    """去除常见 Markdown 格式标记"""
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)  # bold
+    text = re.sub(r"~~(.+?)~~", r"\1", text)       # strikethrough
+    text = re.sub(r"`(.+?)`", r"\1", text)          # inline code
+    return text.strip()
+
+
+def _set_cell_bg(cell, color: str):
+    """给表格单元格设置背景色"""
+    shading = cell._element.get_or_add_tcPr()
+    shading_elm = shading.makeelement(qn("w:shd"), {
+        qn("w:fill"): color,
+        qn("w:val"): "clear",
+    })
+    shading.append(shading_elm)
+
+
+def export_to_docx(text: str, tab_name: str = ""):
+    """将 Markdown 分析结果导出为格式美观的 Word 文档"""
+    if not text or text.strip().startswith("*"):
+        return None
+    doc = Document()
+    style = doc.styles["Normal"]
+    style.font.size = Pt(10.5)
+    style.font.name = "Microsoft YaHei"
+    style.element.rPr.rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+    style.paragraph_format.space_after = Pt(6)
+
+    # 标题
+    title = doc.add_heading(f"AI PM Workbench — {tab_name}", level=0)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    meta = doc.add_paragraph(f"导出时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    meta.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    doc.add_paragraph("")
+
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if not stripped:
+            i += 1
+            continue
+
+        # 标题
+        m = re.match(r"^(#{1,4})\s+(.+)", stripped)
+        if m:
+            level = len(m.group(1))
+            doc.add_heading(_clean_md(m.group(2)), level=min(level, 3))
+
+        # 表格（检测连续 | 行）
+        elif stripped.startswith("|") and stripped.endswith("|"):
+            rows = []
+            while i < len(lines) and lines[i].strip().startswith("|") and lines[i].strip().endswith("|"):
+                raw = lines[i].strip()
+                # 跳过分隔行（如 |---|---|）
+                if not re.match(r"^\|[\s\-:]+\|[\s\-:\|]+\|$", raw):
+                    cells = [_clean_md(c.strip()) for c in raw.split("|")[1:-1]]
+                    rows.append(cells)
+                i += 1
+            if rows:
+                table = doc.add_table(rows=len(rows), cols=len(rows[0]))
+                table.style = "Light Grid Accent 1"
+                for ri, row_cells in enumerate(rows):
+                    for ci, val in enumerate(row_cells):
+                        cell = table.cell(ri, ci)
+                        cell.text = val
+                        if ri == 0:
+                            _set_cell_bg(cell, "1a3a5c")
+                            for p in cell.paragraphs:
+                                for run in p.runs:
+                                    run.font.color.rgb = RGBColor(255, 255, 255)
+                                    run.font.bold = True
+                doc.add_paragraph("")
+            continue  # 已经 i++ 在循环中了
+
+        # 水平线
+        elif stripped == "---":
+            doc.add_paragraph("─" * 60)
+
+        # 无序列表
+        elif re.match(r"^[\-\*]\s+", stripped):
+            doc.add_paragraph(_clean_md(re.sub(r"^[\-\*]\s+", "", stripped)), style="List Bullet")
+
+        # 有序列表
+        elif re.match(r"^\d+[\.\)]\s+", stripped):
+            doc.add_paragraph(_clean_md(re.sub(r"^\d+[\.\)]\s+", "", stripped)), style="List Number")
+
+        # 引用块
+        elif stripped.startswith("> "):
+            p = doc.add_paragraph(_clean_md(stripped[2:]))
+            p.paragraph_format.left_indent = Cm(1)
+            p.runs[0].font.italic = True if p.runs else False
+
+        # 普通段落 — 保留内嵌粗体
+        else:
+            bold_parts = re.split(r"(\*\*.+?\*\*)", stripped)
+            p = doc.add_paragraph()
+            for part in bold_parts:
+                if part.startswith("**") and part.endswith("**"):
+                    run = p.add_run(part[2:-2])
+                    run.bold = True
+                else:
+                    p.add_run(part)
+
+        i += 1
+
+    # 设置页边距
+    for section in doc.sections:
+        section.top_margin = Cm(2)
+        section.bottom_margin = Cm(2)
+        section.left_margin = Cm(2.5)
+        section.right_margin = Cm(2.5)
+
+    tmp = Path(tempfile.gettempdir()) / f"PM_Analysis_{datetime.now().strftime('%Y%m%d_%H%M%S')}.docx"
+    doc.save(str(tmp))
+    return str(tmp)
+
+
 # ============================================================
 #  历史记录管理（持久化到 JSON 文件）
 # ============================================================
@@ -84,16 +211,39 @@ def delete_history_entry(entry_id: str):
     )
 
 
+def save_all_history(history: list[dict]):
+    HISTORY_FILE.write_text(
+        json.dumps(history, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
 def clear_all_history(tab_filter: str = None):
     if tab_filter:
         history = load_history()
         history = [h for h in history if h.get("tab") != tab_filter]
-        HISTORY_FILE.write_text(
-            json.dumps(history, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        save_all_history(history)
     else:
         HISTORY_FILE.write_text("[]", encoding="utf-8")
+
+
+def save_followup(record_id: str, question: str, answer: str):
+    """在指定历史记录下追加追问 Q&A，并同步更新导出缓存"""
+    history = load_history()
+    for h in history:
+        if h.get("id") == record_id:
+            h.setdefault("followups", []).append({
+                "question": question,
+                "answer": answer,
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            })
+            save_all_history(history)
+            # 同步更新导出缓存：原输出 + 所有追问
+            full = h.get("output", "")
+            for i, fu in enumerate(h["followups"], 1):
+                full += f"\n\n---\n\n### 追问 {i}\n**Q ({fu['timestamp']})：** {fu['question']}\n\n**A：** {fu['answer']}"
+            (Path(tempfile.gettempdir()) / f"pm_workbench_output_{h['tab']}.md").write_text(full, encoding="utf-8")
+            return
 
 
 def format_dropdown_options(tab_filter: str = None) -> tuple[list[tuple[str, str]], dict]:
@@ -101,11 +251,11 @@ def format_dropdown_options(tab_filter: str = None) -> tuple[list[tuple[str, str
     history = load_history()
     options = []
     filtered = [h for h in history if tab_filter is None or h.get("tab") == tab_filter]
-    for i, h in enumerate(filtered[:30], 1):
-        ts = h.get("timestamp", "")[:16]
-        preview = h.get("input_preview", "")[:35]
+    for h in filtered[:30]:
+        ts = h.get("timestamp", "")[5:16]
+        preview = h.get("input_preview", "")[:50] or "(空输入)"
         entry_id = h.get("id", "")
-        label = f"{i}. [{ts}] {preview}"
+        label = f"[{ts}] {preview}"
         options.append((label, entry_id))
     if not options:
         options.append(("（暂无历史记录）", ""))
@@ -211,7 +361,7 @@ def tool_rice_prioritize(features_text: str) -> str:
         model="deepseek-chat",
         messages=[{
             "role": "user",
-            "content": f"""你是资深产品经理。请用 RICE 框架对以下需求排序。
+            "content": f"""你是资深产品经理。请用 RICE 框架对以下需求排序（RICE 是产品优先级方法论缩写：Reach x Impact x Confidence / Effort，不是食物米饭）。
 
 RICE = (Reach x Impact x Confidence) / Effort
 - Reach: 1-10（触达用户比例）
@@ -348,7 +498,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "rice_prioritize",
-            "description": "用 RICE 框架（Reach x Impact x Confidence / Effort）对需求列表打分排序",
+            "description": "用 RICE 框架（Reach x Impact x Confidence / Effort，产品方法论缩写）对需求列表打分排序",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -410,7 +560,7 @@ SYSTEM_PROMPT = """你是一个 AI 产品经理助手 Agent，拥有 7 个专业
 2. write_prd - 撰写 PRD 章节（概述/市场/功能/用户故事/流程/指标/风险/全部）
 3. competitor_scan - 扫描竞品格局和功能对比维度
 4. swot_analysis - SWOT 分析 + 差异化建议
-5. rice_prioritize - RICE 框架需求优先级排序
+5. rice_prioritize - RICE 框架需求优先级排序（注意：RICE 是产品方法论缩写，不是食物）
 6. extract_actions - 从会议纪要提取待办事项
 7. format_report - 把所有分析结果整合成完整报告
 
@@ -421,6 +571,7 @@ SYSTEM_PROMPT = """你是一个 AI 产品经理助手 Agent，拥有 7 个专业
 4. 如果只需要一个工具就能完成，调用后直接输出即可
 
 【准则】
+- 仅基于用户提供的输入进行分析，不要编造或补充你不知道的信息
 - 竞品分析任务：先 competitor_scan - 再 swot_analysis - 最后 format_report 整合
 - PRD 任务：可调用 write_prd 多次（每次一个章节），最后 format_report 整合
 - 优先级排序任务：直接调用 rice_prioritize
@@ -432,16 +583,22 @@ SYSTEM_PROMPT = """你是一个 AI 产品经理助手 Agent，拥有 7 个专业
 #  流式 Agent（生成器，每步实时 yield 给 Gradio）
 # ============================================================
 
-def stream_agent(task: str, tab_name: str):
-    """流式 Agent - 只输出最终结果，工具调用静默执行。"""
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": task},
-    ]
+def stream_agent(task: str, tab_name: str, input_preview: str = "", messages: list = None, record_id: str = None):
+    """流式 Agent - 只输出最终结果，工具调用静默执行。
+    messages=None 表示全新对话；传入已有 messages 则在之前基础上继续。
+    record_id 用于追问模式，指向原历史记录。"""
+    if messages is None:
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": task},
+        ]
+    else:
+        messages.append({"role": "user", "content": task})
 
     partial = ""
+    last_tool_call = ""
 
-    for step in range(1, 9):
+    for step in range(1, 21):
         stream = client.chat.completions.create(
             model="deepseek-chat",
             messages=messages,
@@ -481,30 +638,44 @@ def stream_agent(task: str, tab_name: str):
                             cur["function"]["arguments"] += tc_delta.function.arguments
 
         if not has_tool_calls:
-            # 最终答案 —— 流式输出（每次输出 5 个字符，模拟打字机效果）
             answer = "".join(content_parts)
-            chunk_size = 5
-            for i in range(0, len(answer), chunk_size):
-                partial += answer[i:i + chunk_size]
-                yield partial, gr.update(), {}
+            partial += answer
+            (Path(tempfile.gettempdir()) / f"pm_workbench_output_{tab_name}.md").write_text(answer, encoding="utf-8")
 
-            entry = {
-                "id": uuid.uuid4().hex[:8],
-                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "tab": tab_name,
-                "input_preview": task[:80],
-                "input_full": task,
-                "output": answer,
-            }
-            save_history_entry(entry)
+            if record_id:
+                # 追问模式：追加到原记录的 followups
+                save_followup(record_id, task, answer)
+            else:
+                # 首次分析：创建新记录
+                record_id = uuid.uuid4().hex[:8]
+                entry = {
+                    "id": record_id,
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "tab": tab_name,
+                    "input_preview": input_preview if input_preview.strip() else "(空输入)",
+                    "input_full": task,
+                    "output": answer,
+                }
+                save_history_entry(entry)
 
+            conv_state = {"record_id": record_id, "messages": messages}
             options, _ = format_dropdown_options(tab_name)
             first_val = options[0][1] if options and options[0][0] != "（暂无历史记录）" else None
-            yield partial, gr.update(choices=options, value=first_val), {}
+            yield partial, gr.update(choices=options, value=first_val), {}, conv_state
             return
 
         # 工具调用：静默执行，只把结果加入对话
         collected = [tc_by_index[i] for i in sorted(tc_by_index.keys())]
+
+        # 死循环检测：同一工具+参数连调两次则中断
+        this_call = json.dumps([(t["function"]["name"], t["function"]["arguments"]) for t in collected], sort_keys=True)
+        if this_call == last_tool_call:
+            partial += "\n\n**[检测到重复调用，已中断]**"
+            conv_state = {"record_id": record_id or "", "messages": messages}
+            yield partial, gr.skip(), {}, conv_state
+            return
+        last_tool_call = this_call
+
         for tc_data in collected:
             name = tc_data["function"]["name"]
             try:
@@ -533,9 +704,10 @@ def stream_agent(task: str, tab_name: str):
             })
 
     partial += "\n\n**[达到步数上限]**"
+    conv_state = {"record_id": record_id or "", "messages": messages}
     options, _ = format_dropdown_options(tab_name)
     first_val = options[0][1] if options and options[0][0] != "（暂无历史记录）" else None
-    yield partial, gr.update(choices=options, value=first_val), {}
+    yield partial, gr.update(choices=options, value=first_val), {}, conv_state
 
 
 # ============================================================
@@ -548,7 +720,30 @@ def view_history(selected: str):
     history = load_history()
     for h in history:
         if h.get("id") == selected:
-            return f"**{h.get('timestamp', '')} | {h.get('tab', '')}**\n\n---\n\n{h.get('output', '')}"
+            output = h.get("output", "")
+            tab = h.get("tab", "")
+            # 拼接追问记录
+            followups = h.get("followups", [])
+            if followups:
+                fu_lines = ["\n\n---\n\n### 追问记录"]
+                for i, fu in enumerate(followups, 1):
+                    fu_lines.append(f"\n**Q{i} ({fu.get('timestamp', '')})：** {fu.get('question', '')}")
+                    fu_lines.append(f"\n**A{i}：** {fu.get('answer', '')}")
+                output += "".join(fu_lines)
+            # 同步更新对应模块的导出缓存
+            (Path(tempfile.gettempdir()) / f"pm_workbench_output_{tab}.md").write_text(output, encoding="utf-8")
+            return f"**{h.get('timestamp', '')} | {h.get('tab', '')}**\n\n---\n\n{output}"
+    return "*记录已不存在*"
+
+
+def preview_history(selected: str):
+    """选中记录时自动显示简短信息（仅输入内容）"""
+    if not selected:
+        return "*选择模块和记录后点击「查看」*"
+    history = load_history()
+    for h in history:
+        if h.get("id") == selected:
+            return h.get("input_preview", "")
     return "*记录已不存在*"
 
 
@@ -588,7 +783,6 @@ body {
         radial-gradient(ellipse at 50% 0%, rgba(201,168,76,0.08) 0%, transparent 60%),
         radial-gradient(ellipse at 80% 100%, rgba(26,58,92,0.05) 0%, transparent 50%);
     background-attachment: fixed;
-    min-height: 100vh;
 }
 .gradio-container {
     max-width: 1100px !important;
@@ -597,7 +791,7 @@ body {
     border-radius: 12px;
     box-shadow: 0 4px 24px rgba(26,58,92,0.10), 0 1px 3px rgba(0,0,0,0.06);
     backdrop-filter: blur(6px);
-    padding: 8px 16px 20px !important;
+    padding: 8px 16px 12px !important;
 }
 .main-header {
     text-align: center; padding: 28px 0 12px;
@@ -668,21 +862,28 @@ textarea:focus, input[type="text"]:focus {
 .gr-markdown th { background: #1a3a5c; color: #f5f0e8; padding: 8px 12px; font-weight: 600; }
 .gr-markdown td { border: 1px solid #d4c9b0; padding: 6px 12px; }
 .gr-markdown tr:nth-child(even) td { background: #fdfcf8; }
-.footer { text-align: center; color: #9b8c70; font-size: 12px; margin-top: 28px; border-top: 1px solid #d4c9b0; padding-top: 12px; }
+footer, .built-with-gradio, .api-docs, [class*="footer"], [class*="Footer"] { display: none !important; }
+/* 加载进度条 */
+.pending, .generating { min-height: 80px !important; }
+.progress-bar, .eta-bar {
+    height: 6px !important;
+    border-radius: 3px !important;
+    background: linear-gradient(90deg, #1a3a5c, #c9a84c) !important;
+}
+.wrap[style*="border"] {
+    border: 2px solid #d4c9b0 !important;
+    border-radius: 8px !important;
+    background: #fdfcf8 !important;
+}
 """
 
 HEADER = """
 <div class="main-header">
     <h1>AI 产品经理工作台</h1>
-    <p>Agent 模式 -- 7 个 PM 工具，AI 自主决策调度 | 面试作品</p>
+    <p>AI 驱动的产品分析 · 反馈分析 · PRD · 竞品 · 需求排序 · 会议纪要</p>
 </div>
 """
 
-FOOTER = f"""
-<div class="footer">
-    Built with Gradio + DeepSeek ReAct Agent (7 Tools) &middot; 产品经理面试作品 &middot; {datetime.now().year}
-</div>
-"""
 
 
 def build_ui():
@@ -722,6 +923,8 @@ def build_ui():
                 view_btn = gr.Button("查看", size="sm")
                 del_btn = gr.Button("删除", size="sm", variant="stop")
                 clear_btn = gr.Button("清空本模块", size="sm")
+                export_btn = gr.Button("导出 Word", size="sm", variant="secondary")
+            export_file = gr.File(visible=False)
             hist_detail = gr.Markdown("*选择模块和记录后点击「查看」*")
 
         def on_module_change(module: str):
@@ -732,6 +935,12 @@ def build_ui():
             fn=on_module_change,
             inputs=hist_module,
             outputs=[hist_dropdown, hist_state],
+        )
+
+        hist_dropdown.change(
+            fn=preview_history,
+            inputs=hist_dropdown,
+            outputs=hist_detail,
         )
 
         def on_view(selected: str):
@@ -759,6 +968,20 @@ def build_ui():
             outputs=[hist_dropdown, hist_state],
         )
 
+        def on_export(module: str):
+            tmp = Path(tempfile.gettempdir()) / f"pm_workbench_output_{module}.md"
+            if tmp.exists():
+                path = export_to_docx(tmp.read_text(encoding="utf-8"), module)
+                if path:
+                    return gr.File(value=path, visible=True)
+            return gr.File(visible=False)
+
+        export_btn.click(
+            fn=on_export,
+            inputs=hist_module,
+            outputs=export_file,
+        )
+
         # 初始加载第一个模块的历史
         init_opts, _ = format_dropdown_options(TAB_LABELS[0])
         hist_dropdown.choices = init_opts
@@ -779,18 +1002,45 @@ def build_ui():
                         analyze_btn = gr.Button("开始分析", variant="primary", size="lg")
                     with gr.Column(scale=1):
                         feedback_output = gr.Markdown(
-                            value="*点击按钮，Agent 将自动选择工具分析...*",
+                            value="*粘贴用户反馈 → 点击按钮 → AI 自动识别情感倾向、提取核心痛点和改进建议*",
                         )
+
+                conv_state = gr.State({})
 
                 def feedback_task(text):
                     module = TAB_KEYS["tab1"]
-                    for a, b, c in stream_agent(text, module):
-                        yield a, b, c, module
+                    task = f"【用户反馈分析】请分析以下用户反馈。如果输入是无意义乱码，请简短告知（一句话即可）。\n\n{text}"
+                    for a, b, c, state in stream_agent(task, module, text[:80]):
+                        yield a, b, c, module, state
 
                 analyze_btn.click(
                     fn=feedback_task,
                     inputs=feedback_input,
-                    outputs=[feedback_output, hist_dropdown, hist_state, hist_module],
+                    outputs=[feedback_output, hist_dropdown, hist_state, hist_module, conv_state],
+                )
+
+                with gr.Row() as followup_row:
+                    fu_input = gr.Textbox(label="追问", placeholder="对结果有疑问？继续提问...", lines=1, scale=5)
+                    fu_btn = gr.Button("追问", size="sm", variant="secondary", scale=1)
+
+                def feedback_followup(text, state):
+                    if not state.get("messages"):
+                        yield "**请先执行一次分析再追问**", state
+                        return
+                    original = ""
+                    for h in load_history():
+                        if h.get("id") == state["record_id"]:
+                            original = h.get("output", "")
+                            break
+                    module = TAB_KEYS["tab1"]
+                    fu_task = f"【追问】{text}"
+                    for a, _b, _c, new_state in stream_agent(fu_task, module, text[:80], messages=state["messages"], record_id=state["record_id"]):
+                        yield original + "\n\n---\n\n### 追问\n" + a, new_state
+
+                fu_btn.click(
+                    fn=feedback_followup,
+                    inputs=[fu_input, conv_state],
+                    outputs=[feedback_output, conv_state],
                 )
 
             # ================================================================
@@ -804,17 +1054,43 @@ def build_ui():
                     lines=3,
                 )
                 prd_btn = gr.Button("生成 PRD", variant="primary", size="lg")
-                prd_output = gr.Markdown("*Agent 将自动拆解任务、分章节撰写、最后整合...*")
+                prd_output = gr.Markdown("*输入产品想法 → 点击按钮 → AI 拆解为背景/市场/功能/用户故事/指标/风险等章节*")
+
+                conv_state2 = gr.State({})
 
                 def prd_task(text):
                     module = TAB_KEYS["tab2"]
-                    for a, b, c in stream_agent(text, module):
-                        yield a, b, c, module
-
+                    task = f"【PRD 生成】请为以下产品想法撰写 PRD。如果输入是无意义乱码，请简短告知（一句话即可）。\n\n{text}"
+                    for a, b, c, state in stream_agent(task, module, text[:80]):
+                        yield a, b, c, module, state
                 prd_btn.click(
                     fn=prd_task,
                     inputs=idea_input,
-                    outputs=[prd_output, hist_dropdown, hist_state, hist_module],
+                    outputs=[prd_output, hist_dropdown, hist_state, hist_module, conv_state2],
+                )
+
+                with gr.Row() as followup_row2:
+                    fu_input2 = gr.Textbox(label="追问", placeholder="对结果有疑问？继续提问...", lines=1, scale=5)
+                    fu_btn2 = gr.Button("追问", size="sm", variant="secondary", scale=1)
+
+                def prd_followup(text, state):
+                    if not state.get("messages"):
+                        yield "**请先执行一次分析再追问**", state
+                        return
+                    original = ""
+                    for h in load_history():
+                        if h.get("id") == state["record_id"]:
+                            original = h.get("output", "")
+                            break
+                    module = TAB_KEYS["tab2"]
+                    fu_task = f"【追问】{text}"
+                    for a, _b, _c, new_state in stream_agent(fu_task, module, text[:80], messages=state["messages"], record_id=state["record_id"]):
+                        yield original + "\n\n---\n\n### 追问\n" + a, new_state
+
+                fu_btn2.click(
+                    fn=prd_followup,
+                    inputs=[fu_input2, conv_state2],
+                    outputs=[prd_output, conv_state2],
                 )
 
             # ================================================================
@@ -829,20 +1105,47 @@ def build_ui():
                         placeholder="如：Notion, 语雀, 石墨文档",
                     )
                 comp_btn = gr.Button("开始竞品分析", variant="primary", size="lg")
-                comp_output = gr.Markdown("*Agent 将依次扫描竞品、SWOT 分析、整合报告...*")
+                comp_output = gr.Markdown("*输入产品名称 + 已知竞品 → 点击按钮 → AI 扫描竞品格局 → SWOT 分析 → 输出差异化策略*")
+
+                conv_state3 = gr.State({})
 
                 def comp_task(product, competitors):
-                    task = f"请对「{product}」进行竞品分析"
+                    task = f"【竞品分析】请对「{product}」进行竞品分析"
                     if competitors:
                         task += f"，已知竞品包括：{competitors}"
+                    task += "\n\n如果输入是无意义乱码，请简短告知（一句话即可）。"
                     module = TAB_KEYS["tab3"]
-                    for a, b, c in stream_agent(task, module):
-                        yield a, b, c, module
-
+                    preview = product[:80] if product else ""
+                    for a, b, c, state in stream_agent(task, module, preview):
+                        yield a, b, c, module, state
                 comp_btn.click(
                     fn=comp_task,
                     inputs=[product_input, competitors_hint],
-                    outputs=[comp_output, hist_dropdown, hist_state, hist_module],
+                    outputs=[comp_output, hist_dropdown, hist_state, hist_module, conv_state3],
+                )
+
+                with gr.Row() as followup_row3:
+                    fu_input3 = gr.Textbox(label="追问", placeholder="对结果有疑问？继续提问...", lines=1, scale=5)
+                    fu_btn3 = gr.Button("追问", size="sm", variant="secondary", scale=1)
+
+                def comp_followup(text, state):
+                    if not state.get("messages"):
+                        yield "**请先执行一次分析再追问**", state
+                        return
+                    original = ""
+                    for h in load_history():
+                        if h.get("id") == state["record_id"]:
+                            original = h.get("output", "")
+                            break
+                    module = TAB_KEYS["tab3"]
+                    fu_task = f"【追问】{text}"
+                    for a, _b, _c, new_state in stream_agent(fu_task, module, text[:80], messages=state["messages"], record_id=state["record_id"]):
+                        yield original + "\n\n---\n\n### 追问\n" + a, new_state
+
+                fu_btn3.click(
+                    fn=comp_followup,
+                    inputs=[fu_input3, conv_state3],
+                    outputs=[comp_output, conv_state3],
                 )
 
             # ================================================================
@@ -856,18 +1159,43 @@ def build_ui():
                     lines=10,
                 )
                 rice_btn = gr.Button("RICE 排序", variant="primary", size="lg")
-                rice_output = gr.Markdown("*Agent 将用 RICE 框架打分排序...*")
+                rice_output = gr.Markdown("*输入需求列表（每行一个）→ 点击按钮 → AI 按 RICE 框架打分，分梯队输出执行建议*")
+
+                conv_state4 = gr.State({})
 
                 def rice_task(features):
-                    task = f"请用 RICE 框架对以下需求做优先级排序：\n{features}"
+                    task = f"【需求优先级排序】请用 RICE 框架对以下需求排序。如果输入是无意义乱码，请简短告知（一句话即可）。\n\n{features}"
                     module = TAB_KEYS["tab4"]
-                    for a, b, c in stream_agent(task, module):
-                        yield a, b, c, module
-
+                    for a, b, c, state in stream_agent(task, module, features[:80]):
+                        yield a, b, c, module, state
                 rice_btn.click(
                     fn=rice_task,
                     inputs=features_input,
-                    outputs=[rice_output, hist_dropdown, hist_state, hist_module],
+                    outputs=[rice_output, hist_dropdown, hist_state, hist_module, conv_state4],
+                )
+
+                with gr.Row() as followup_row4:
+                    fu_input4 = gr.Textbox(label="追问", placeholder="对结果有疑问？继续提问...", lines=1, scale=5)
+                    fu_btn4 = gr.Button("追问", size="sm", variant="secondary", scale=1)
+
+                def rice_followup(text, state):
+                    if not state.get("messages"):
+                        yield "**请先执行一次分析再追问**", state
+                        return
+                    original = ""
+                    for h in load_history():
+                        if h.get("id") == state["record_id"]:
+                            original = h.get("output", "")
+                            break
+                    module = TAB_KEYS["tab4"]
+                    fu_task = f"【追问】{text}"
+                    for a, _b, _c, new_state in stream_agent(fu_task, module, text[:80], messages=state["messages"], record_id=state["record_id"]):
+                        yield original + "\n\n---\n\n### 追问\n" + a, new_state
+
+                fu_btn4.click(
+                    fn=rice_followup,
+                    inputs=[fu_input4, conv_state4],
+                    outputs=[rice_output, conv_state4],
                 )
 
             # ================================================================
@@ -881,21 +1209,44 @@ def build_ui():
                     lines=10,
                 )
                 meeting_btn = gr.Button("提取行动项", variant="primary", size="lg")
-                meeting_output = gr.Markdown("*Agent 将提取待办事项和决议...*")
+                meeting_output = gr.Markdown("*粘贴会议原始记录 → 点击按钮 → AI 自动提取待办事项、决议和责任人*")
+
+                conv_state5 = gr.State({})
 
                 def meeting_task(notes):
-                    task = f"请从以下会议记录中提取待办事项：\n{notes}"
+                    task = f"【会议纪要】请从以下会议记录中提取待办事项。如果输入是无意义乱码，请简短告知（一句话即可）。\n\n{notes}"
                     module = TAB_KEYS["tab5"]
-                    for a, b, c in stream_agent(task, module):
-                        yield a, b, c, module
-
+                    for a, b, c, state in stream_agent(task, module, notes[:80]):
+                        yield a, b, c, module, state
                 meeting_btn.click(
                     fn=meeting_task,
                     inputs=meeting_input,
-                    outputs=[meeting_output, hist_dropdown, hist_state, hist_module],
+                    outputs=[meeting_output, hist_dropdown, hist_state, hist_module, conv_state5],
                 )
 
-        gr.HTML(FOOTER)
+                with gr.Row() as followup_row5:
+                    fu_input5 = gr.Textbox(label="追问", placeholder="对结果有疑问？继续提问...", lines=1, scale=5)
+                    fu_btn5 = gr.Button("追问", size="sm", variant="secondary", scale=1)
+
+                def meeting_followup(text, state):
+                    if not state.get("messages"):
+                        yield "**请先执行一次分析再追问**", state
+                        return
+                    original = ""
+                    for h in load_history():
+                        if h.get("id") == state["record_id"]:
+                            original = h.get("output", "")
+                            break
+                    module = TAB_KEYS["tab5"]
+                    fu_task = f"【追问】{text}"
+                    for a, _b, _c, new_state in stream_agent(fu_task, module, text[:80], messages=state["messages"], record_id=state["record_id"]):
+                        yield original + "\n\n---\n\n### 追问\n" + a, new_state
+
+                fu_btn5.click(
+                    fn=meeting_followup,
+                    inputs=[fu_input5, conv_state5],
+                    outputs=[meeting_output, conv_state5],
+                )
 
     return app
 
